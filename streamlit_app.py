@@ -1,53 +1,86 @@
-import streamlit as st
-from openai import OpenAI
+import json
+import urllib.error
+import urllib.request
 
-# Show title and description.
-st.title("📄 Document question answering")
+import pandas as pd
+import streamlit as st
+
+ISS_API_URL = "http://api.open-notify.org/iss-now.json"
+
+
+@st.cache_data(ttl=15)
+def fetch_iss_position() -> dict:
+    with urllib.request.urlopen(ISS_API_URL, timeout=10) as response:
+        payload = json.load(response)
+    if payload.get("message") != "success":
+        raise ValueError("Unexpected response from ISS location API.")
+    position = payload["iss_position"]
+    return {
+        "latitude": float(position["latitude"]),
+        "longitude": float(position["longitude"]),
+        "timestamp": int(payload["timestamp"]),
+    }
+
+
+st.set_page_config(page_title="ISS Tracker", page_icon="🛰️", layout="wide")
+st.title("🛰️ ISS Live Tracker")
 st.write(
-    "Upload a document below and ask a question about it – GPT will answer! "
-    "To use this app, you need to provide an OpenAI API key, which you can get [here](https://platform.openai.com/account/api-keys). "
+    "Track the International Space Station in real time using public location data. "
+    "This app refreshes the ISS position on demand and highlights legal, public ways "
+    "to learn about ISS communications."
 )
 
-# Ask user for their OpenAI API key via `st.text_input`.
-# Alternatively, you can store the API key in `./.streamlit/secrets.toml` and access it
-# via `st.secrets`, see https://docs.streamlit.io/develop/concepts/connections/secrets-management
-openai_api_key = st.text_input("OpenAI API Key", type="password")
-if not openai_api_key:
-    st.info("Please add your OpenAI API key to continue.", icon="🗝️")
-else:
+with st.sidebar:
+    st.header("Controls")
+    refresh = st.button("Refresh ISS Position")
+    st.caption("Location data courtesy of open-notify.org.")
 
-    # Create an OpenAI client.
-    client = OpenAI(api_key=openai_api_key)
+left_column, right_column = st.columns([2, 1])
 
-    # Let the user upload a file via `st.file_uploader`.
-    uploaded_file = st.file_uploader(
-        "Upload a document (.txt or .md)", type=("txt", "md")
-    )
-
-    # Ask the user for a question via `st.text_area`.
-    question = st.text_area(
-        "Now ask a question about the document!",
-        placeholder="Can you give me a short summary?",
-        disabled=not uploaded_file,
-    )
-
-    if uploaded_file and question:
-
-        # Process the uploaded file and question.
-        document = uploaded_file.read().decode()
-        messages = [
-            {
-                "role": "user",
-                "content": f"Here's a document: {document} \n\n---\n\n {question}",
-            }
-        ]
-
-        # Generate an answer using the OpenAI API.
-        stream = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=messages,
-            stream=True,
+with left_column:
+    st.subheader("Current Position")
+    try:
+        if refresh:
+            fetch_iss_position.clear()
+        iss_position = fetch_iss_position()
+        st.map(
+            pd.DataFrame(
+                [{"lat": iss_position["latitude"], "lon": iss_position["longitude"]}]
+            )
         )
+        st.metric(
+            label="Latitude",
+            value=f"{iss_position['latitude']:.4f}°",
+        )
+        st.metric(
+            label="Longitude",
+            value=f"{iss_position['longitude']:.4f}°",
+        )
+        st.caption(
+            f"Last updated (UTC): {pd.to_datetime(iss_position['timestamp'], unit='s')}"
+        )
+    except (urllib.error.URLError, ValueError) as error:
+        st.error(
+            "Unable to retrieve the latest ISS position. "
+            "Please try again shortly."
+        )
+        st.exception(error)
 
-        # Stream the response to the app using `st.write_stream`.
-        st.write_stream(stream)
+with right_column:
+    st.subheader("ISS Communications (Public & Legal)")
+    st.info(
+        "I can’t help with intercepting private or unauthorized communications. "
+        "Instead, here are legal, public ways to follow ISS activity."
+    )
+    st.markdown(
+        """
+        **Public resources**
+        - [NASA ISS Live Stream](https://www.nasa.gov/nasalive)
+        - [ISS Mission Updates](https://www.nasa.gov/mission_pages/station/main/index.html)
+        - [ARISS (Amateur Radio on the ISS)](https://www.ariss.org/)
+
+        **Reminder**
+        Always follow local laws and radio regulations. Amateur radio contacts with the ISS
+        are managed through authorized programs and operators.
+        """
+    )
